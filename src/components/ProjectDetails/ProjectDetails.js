@@ -15,12 +15,29 @@ export default class ProjectDetails extends Component {
     commitDetails: null,
     shouldRefresh: false,
   };
-  componentDidMount = () => {
-    axios
-      .get(`https://api.github.com/repos/${this.props.name}/commits`, params)
-      .then(data => {
-        this.setState({ commitDetails: data.data });
+  loadStatuses = async () => {
+    const endpoint = `https://api.github.com/repos/${this.props.name}/commits`;
+    try {
+      const { data } = await axios.get(`${endpoint}/HEAD/status`, {
+        ...params, params: { per_page: 100 },
       });
+      const statuses = [...data.statuses];
+      // Later pages must refer to the same commit even if HEAD moves.
+      for (let page = 2; statuses.length < data.total_count; page++) {
+        const next = await axios.get(`${endpoint}/${data.sha}/status`, {
+          ...params, params: { per_page: 100, page },
+        });
+        if (!next.data.statuses.length) break;
+        statuses.push(...next.data.statuses);
+      }
+      this.setState({ commitDetails: statuses, loadError: false });
+    } catch (error) {
+      this.setState({ loadError: true });
+    }
+  };
+
+  componentDidMount = () => {
+    this.loadStatuses();
   };
 
   componentDidUpdate = prevProps => {
@@ -51,11 +68,7 @@ export default class ProjectDetails extends Component {
   };
 
   startLocalAutoRefresh = () => {
-    this.interval = setInterval(() => {
-      axios
-        .get(`https://api.github.com/repos/${this.props.name}/commits`, params)
-        .then(data => this.setState({ commitDetails: data.data }));
-    }, this.props.refreshIntervalMillis);
+    this.interval = setInterval(this.loadStatuses, this.props.refreshIntervalMillis);
   };
 
   toggleAutoRefresh(e) {
@@ -82,7 +95,7 @@ export default class ProjectDetails extends Component {
   }
 
   render() {
-    const tableHeading = ['Commiter', 'Message', 'Date', 'changes'];
+    if (this.state.loadError && !this.state.commitDetails) return <p>Could not load task statuses.</p>;
     if (!this.state.commitDetails) {
       return (
         <div>
@@ -104,32 +117,22 @@ export default class ProjectDetails extends Component {
         >
           {toggleMessage}
         </button>
-        Commit Details
-        <div className="card">
-          {tableHeading.map((item, index) => {
-            return <div className="heading">{item}</div>;
-          })}
-        </div>
-        <div>
-          {this.state.commitDetails.map((details, index) => {
-            return (
-              <div className="card">
-                <div className="name">{details.commit.committer.name}</div>
-                <div className="message">{details.commit.message}</div>
-                <div className="date">{details.commit.committer.date}</div>
-                <div className="changes">
-                  <a
-                    href={details.html_url}
-                    rel="noopener noreferrer"
-                    target="_blank"
-                  >
-                    See changes here
-                  </a>
-                </div>
-              </div>
-            );
-          })}
-        </div>
+        <h4>Task statuses</h4>
+        {this.state.loadError && <p>Could not refresh task statuses.</p>}
+        {!this.state.commitDetails.length && <p>No task statuses reported.</p>}
+        {this.state.commitDetails.map(status => (
+          <div className="card" key={status.id}>
+            <span className="name">{status.context}</span>
+            <span>{status.state}</span>
+            {status.description && <span className="message">{status.description}</span>}
+            {status.target_url && /^https?:\/\//i.test(status.target_url) && (
+              <a href={status.target_url} rel="noopener noreferrer" target="_blank"
+                onClick={event => event.stopPropagation()}>
+                View details
+              </a>
+            )}
+          </div>
+        ))}
       </div>
     );
   }
